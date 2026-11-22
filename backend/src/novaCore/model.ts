@@ -7,6 +7,7 @@ import { ModelResponse } from "../types/modelResponseType";
 import type { GenerationOptions } from "../types/generationType";
 import { requestOllama } from "./providers/ollama";
 import { sharedMemoryContext } from "./memory/memorySources";
+import type { DiscordParticipant } from "../types/discordParticipant";
 
 type ModelRequest = {
   messages: Message[];
@@ -35,14 +36,19 @@ export function generateResponse(
     chatOnly?: boolean;
     discordTools?: boolean;
     recallChannelMemory?: boolean;
+    discordSpeaker?: DiscordParticipant;
     authorizedMemoryWrite?: MemoryWriteTool | null;
+    completionTools?: readonly string[];
     onRecallContext?: () => void;
   } = {}
 ): Promise<ModelResponse> {
-  const query = messages.findLast((m) => m.role === "user")?.content ?? "";
+  const latest = messages.findLast((m) => m.role === "user")?.content ?? "";
+  const query = options.discordSpeaker
+    ? latest.replace(/^Replying to [^\n]*\n/, "").replace(/^\S+:\s*/, "")
+    : latest;
   const { memory, hasRecall } = options.chatOnly && !options.recallChannelMemory
     ? { memory: "", hasRecall: false }
-    : sharedMemoryContext(query);
+    : sharedMemoryContext(query, options.discordSpeaker);
   if (
     hasRecall ||
     messages.some((m) => m.role === "tool" && m.tool_name === "getMemories")
@@ -61,20 +67,19 @@ export function generateResponse(
   const authorizedMemoryWrite = options.authorizedMemoryWrite === undefined
     ? requestedTurnMemoryWrite(messages)
     : options.authorizedMemoryWrite;
+  const availableTools = toolDefinitions.filter(({ function: { name } }) =>
+    (!options.completionTools || options.completionTools.includes(name)) &&
+    (options.chatOnly
+      ? options.discordTools && discordToolNames.has(name)
+      : !memoryWriteTools.has(name) || name === authorizedMemoryWrite)
+  );
   return requestModel(
     {
       messages: [
         { role: "system", content: systemPrompt },
         ...messages
       ],
-      tools: options.chatOnly
-        ? options.discordTools
-          ? toolDefinitions.filter(({ function: { name } }) => discordToolNames.has(name))
-          : undefined
-        : toolDefinitions.filter(
-            ({ function: { name } }) =>
-              !memoryWriteTools.has(name) || name === authorizedMemoryWrite
-          ),
+      tools: availableTools.length ? availableTools : undefined,
       stream: Boolean(options.onContent) || MODEL_CONFIG.stream,
       think: MODEL_CONFIG.think,
       options: { temperature: MODEL_CONFIG.temperature }

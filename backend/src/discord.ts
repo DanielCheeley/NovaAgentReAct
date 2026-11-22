@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { discordChannelId, discordDatabasePath, readEnvFile } from "./database/discordDatabase";
+import type { DiscordParticipant } from "./types/discordParticipant";
 import {
   ChannelType,
   Client,
@@ -12,6 +13,10 @@ import {
 } from "discord.js";
 
 const novaName = /(?<![\p{L}\p{M}\p{N}\p{Pc}])nova(?![\p{L}\p{M}\p{N}\p{Pc}])/iu;
+
+function participant(author: Message["author"]): DiscordParticipant {
+  return { id: author.id, username: author.username, kind: author.bot ? "bot" : "person" };
+}
 
 function requiredSetting(name: string, valid: (value: string) => boolean) {
   const value = process.env[name]?.trim();
@@ -93,8 +98,9 @@ async function main() {
     if (!directMessage && !replyToNova && !novaName.test(incoming)) return;
 
     const latestMessage = `${message.author.username}: ${incoming}`;
-    const prompt = replyToNova
-      ? `Replying to Nova's message: ${JSON.stringify(replyToNova.content)}\n${latestMessage}`
+    const quotedMessage = !directMessage && !original?.webhookId ? original : replyToNova;
+    const prompt = quotedMessage
+      ? `Replying to ${quotedMessage.author.id === botId ? "Nova" : quotedMessage.author.username}'s message: ${JSON.stringify(quotedMessage.content)}\n${latestMessage}`
       : latestMessage;
 
     try {
@@ -112,7 +118,7 @@ async function main() {
             .catch(() => null);
           const preceding = [...(recentMessages?.values() ?? [])]
             .reverse()
-            .filter((entry) => entry.content.trim() && entry.id !== replyToNova?.id);
+            .filter((entry) => entry.content.trim() && entry.id !== quotedMessage?.id);
           const signal = AbortSignal.timeout(120_000);
           if (directMessage) {
             // Discord already keeps the DM transcript. Keep it out of Nova's shared store.
@@ -143,6 +149,12 @@ async function main() {
               chatOnly: true,
               discordTools: true,
               recallChannelMemory: true,
+              discordAttribution: {
+                author: participant(message.author),
+                ...(quotedMessage && quotedMessage.author.id !== botId && {
+                  replyTo: participant(quotedMessage.author)
+                })
+              },
               recentChannelContext,
               signal
             });

@@ -6,6 +6,7 @@ import {
   conversationHasRecall
 } from "./memory/conversationStore";
 import { Message } from "../types/conversationType";
+import type { DiscordAttribution } from "../types/discordParticipant";
 import { NovaEvent } from "../types/eventType";
 import { runAgent, type AgentOptions } from "./agentLoop";
 import { inConversation } from "./conversationQueue";
@@ -22,6 +23,7 @@ export async function handleMessage(
   message: string,
   options: AgentOptions & {
     recentChannelContext?: { speaker: string; text: string }[];
+    discordAttribution?: DiscordAttribution;
   } = {}
 ) {
   const finishActivity = beginChatActivity();
@@ -32,7 +34,7 @@ export async function handleMessage(
         addMessage(conversationId, {
           role: "user",
           content: message
-        });
+        }, false, options.discordAttribution);
 
         logger("Nova received:", { conversationId, message });
 
@@ -61,6 +63,7 @@ export async function handleMessage(
               ...modelOptions,
               chatOnly: options.chatOnly,
               recallChannelMemory: options.recallChannelMemory,
+              discordSpeaker: options.discordAttribution?.author,
               onRecallContext: () => {
                 memoryInformed = true;
               }

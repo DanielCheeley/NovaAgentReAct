@@ -82,6 +82,10 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS memory_informed_replies (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS discord_message_attribution (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    attribution TEXT NOT NULL
+  );
 `);
 
 // Add semantic metadata atomically while retaining existing facts and IDs.

@@ -37,6 +37,8 @@ Both interfaces can recall existing saved facts and relevant episodes and intere
 
 Ask `What do you remember from Discord?` in the web app or `Nova, what do you remember from the web app?` in the configured channel for a summary of recent saved memories from that source.
 
+New Discord episodes link the author's account and any quoted reply target to the memory. Nova can distinguish people from bots and match the speaker to their episodes after a username change. Try `Nova, what do you remember about me?` in the configured channel. Older episodes remain available with their original attribution, and the web app stays single-user.
+
 In the configured channel or a DM, ask Nova for the current time, local date, weather, or a forecast. The clock uses the computer's timezone, and weather requests can include a city and state or country.
 
 ## Long-term memory

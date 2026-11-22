@@ -1,5 +1,6 @@
 import { db } from "../../database/database";
 import { Conversation, Message } from "../../types/conversationType";
+import type { DiscordAttribution } from "../../types/discordParticipant";
 
 type ConversationRow = {
   id: number;
@@ -130,12 +131,22 @@ export function conversationHasRecall(conversationId: number): boolean {
 export function addMessage(
   conversationId: number,
   message: Message,
-  memoryInformed = false
+  memoryInformed = false,
+  discordAttribution?: DiscordAttribution
 ): void {
-  if (memoryInformed && message.role === "assistant") {
+  const markRecall = memoryInformed && message.role === "assistant";
+  if (markRecall || discordAttribution) {
     db.transaction(() => {
       const id = insertMessage(conversationId, message);
-      db.prepare("INSERT INTO memory_informed_replies VALUES (?)").run(id);
+      if (markRecall) {
+        db.prepare("INSERT INTO memory_informed_replies VALUES (?)").run(id);
+      }
+      if (discordAttribution) {
+        db.prepare("INSERT INTO discord_message_attribution VALUES (?, ?)").run(
+          id,
+          JSON.stringify(discordAttribution)
+        );
+      }
     })();
   } else {
     insertMessage(conversationId, message);

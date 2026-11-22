@@ -1,5 +1,6 @@
 import { isMemoryRecall } from "./memoryIntent";
 import { db } from "../../database/database";
+import type { DiscordAttribution, DiscordParticipant } from "../../types/discordParticipant";
 
 export type EpisodeInput = {
   sourceConversationId: number;
@@ -20,6 +21,7 @@ export type Episode = EpisodeInput & {
   id: number;
   eventAt: string;
   recordedAt: string;
+  discordParticipants?: (DiscordParticipant & { connection: "speaker" | "reply target" })[];
 };
 type EpisodeRow = {
   id: number;
@@ -79,12 +81,13 @@ export function saveEpisode(input: EpisodeInput): Episode {
     const sources = input.sourceMessageIds.map((id) => {
       const source = db
         .prepare(
-          `SELECT m.id, m.role, m.content, m.created_at FROM messages m
+          `SELECT m.id, m.role, m.content, m.created_at, d.attribution FROM messages m
         JOIN conversations c ON c.id = m.conversation_id
+        LEFT JOIN discord_message_attribution d ON d.message_id = m.id
         WHERE m.id = ? AND m.conversation_id = ?`
         )
         .get(id, input.sourceConversationId) as
-        | { id: number; role: string; content: string; created_at: string }
+        | { id: number; role: string; content: string; created_at: string; attribution: string | null }
         | undefined;
       if (!source)
         throw new Error(
@@ -125,7 +128,20 @@ export function saveEpisode(input: EpisodeInput): Episode {
     }
     if (input.novaReportedReaction !== null)
       checkQuote(input.novaReportedReaction, true);
-    const eventAt = [...sources].sort((a, b) => a.id - b.id)[0].created_at;
+    const byAccount = new Map<string, NonNullable<Episode["discordParticipants"]>[number]>();
+    sources.sort((a, b) => a.id - b.id);
+    for (const source of sources) {
+      if (!source.attribution) continue;
+      const { author, replyTo } = JSON.parse(source.attribution) as DiscordAttribution;
+      if (replyTo) {
+        byAccount.set(replyTo.id, {
+          ...replyTo,
+          connection: byAccount.get(replyTo.id)?.connection ?? "reply target"
+        });
+      }
+      byAccount.set(author.id, { ...author, connection: "speaker" });
+    }
+    const eventAt = sources[0].created_at;
     const recordedAt = new Date().toISOString();
     const result = db
       .prepare(
@@ -136,7 +152,10 @@ export function saveEpisode(input: EpisodeInput): Episode {
         eventAt,
         recordedAt,
         input.sourceConversationId,
-        JSON.stringify(input)
+        JSON.stringify({
+          ...input,
+          discordParticipants: byAccount.size ? [...byAccount.values()] : undefined
+        })
       );
     return getEpisode(Number(result.lastInsertRowid))!;
   })();
@@ -182,7 +201,13 @@ const recallStopWords = new Set(
   )
 );
 
-export function episodeContext(query: string, database = db, recent = false): string | undefined {
+export function episodeContext(
+  query: string,
+  database = db,
+  recent = false,
+  discordSpeaker?: DiscordParticipant
+): string | undefined {
+  const selfRecall = discordSpeaker && isMemoryRecall(query) && /\babout me\b/i.test(query);
   const words = (value: string) =>
     new Set(
       (value.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter(
@@ -190,13 +215,20 @@ export function episodeContext(query: string, database = db, recent = false): st
       )
     );
   const queryWords = words(query);
-  if (!queryWords.size && !recent) return;
+  const namedAccounts = new Set(
+    isMemoryRecall(query) ? query.toLowerCase().match(/\w+(?:\.\w+)*/g) : []
+  );
+  if (!queryWords.size && !namedAccounts.size && !recent && !selfRecall) return;
   const rows = database
     .prepare("SELECT * FROM episodes ORDER BY id DESC LIMIT 100")
     .all() as EpisodeRow[];
   const relevant = rows
     .map((row) => {
       const episode = fromRow(row);
+      const participants = episode.discordParticipants ?? [];
+      if (selfRecall && !participants.some(({ id }) => id === discordSpeaker.id)) {
+        return { episode, score: 0 };
+      }
       const turns =
         database.prepare(`SELECT content FROM messages WHERE conversation_id = ?
         AND role = 'user' AND id <= ? ORDER BY id DESC LIMIT 1`);
@@ -208,9 +240,10 @@ export function episodeContext(query: string, database = db, recent = false): st
         })
       )
         return { episode, score: 0 };
-      if (recent) return { episode, score: 1 };
+      if (recent || selfRecall) return { episode, score: 1 };
       const terms = words(episode.happened + " " + episode.firstPersonAccount);
-      const score = [...queryWords].filter((word) => terms.has(word)).length;
+      const named = participants.some(({ username }) => namedAccounts.has(username.toLowerCase()));
+      const score = Number(named) + [...queryWords].filter((word) => terms.has(word)).length;
       return { episode, score };
     })
     .filter((item) => item.score > 0)
@@ -219,7 +252,14 @@ export function episodeContext(query: string, database = db, recent = false): st
     .map(({ episode }) => ({
       id: episode.id,
       eventAt: episode.eventAt,
-      summary: episode.happened.slice(0, 600)
+      summary: episode.happened.slice(0, 600),
+      discordParticipants: episode.discordParticipants?.map(({ id, ...participant }) => ({
+        ...participant,
+        ...(id === discordSpeaker?.id && {
+          currentSpeaker: true,
+          currentUsername: discordSpeaker.username
+        })
+      }))
     }));
   if (relevant.length)
     return (

@@ -4,6 +4,8 @@ import { db, databasePath } from "../../database/database";
 import { episodeContext } from "./episodeStore";
 import { preferenceContext } from "./learnPreference";
 import { memoryContext } from "./longTermMemoryStore";
+import { isMemoryRecall } from "./memoryIntent";
+import type { DiscordParticipant } from "../../types/discordParticipant";
 
 type MemorySource = "Web app" | "Discord";
 let localSource: MemorySource = "Web app";
@@ -30,10 +32,13 @@ function peerDatabase() {
   return peer;
 }
 
-export function sharedMemoryContext(query: string) {
+export function sharedMemoryContext(query: string, discordSpeaker?: DiscordParticipant) {
   const overview = /\b(?:what (?:do|did|can) you (?:remember|recall|learn)|what (?:saved )?memories do you have|(?:show|list)(?: me)? (?:your |the )?(?:saved )?memories)\s*(?:(?:from|on|in) (discord|(?:the )?web(?: app)?))?\s*[.!?]*\s*$/i.exec(query);
   const sourceName = overview?.[1]?.toLowerCase();
-  const requestedSource = sourceName === "discord" ? "Discord" : sourceName ? "Web app" : undefined;
+  const personalRecall = discordSpeaker && isMemoryRecall(query) && /\babout me\b/i.test(query);
+  const requestedSource = personalRecall || sourceName === "discord"
+    ? "Discord"
+    : sourceName ? "Web app" : undefined;
   const sources = [{ source: localSource, database: db }];
   const other = peerDatabase();
   if (other) {
@@ -47,18 +52,18 @@ export function sharedMemoryContext(query: string) {
   for (const { source, database } of sources) {
     if (requestedSource && requestedSource !== source) continue;
     const recalled = [
-      preferenceContext(query, database, Boolean(overview)),
-      episodeContext(query, database, Boolean(overview))
+      personalRecall ? undefined : preferenceContext(query, database, Boolean(overview)),
+      episodeContext(query, database, Boolean(overview), discordSpeaker)
     ]
       .filter(Boolean);
     if (recalled.length) hasRecall = true;
-    const context = [memoryContext(database), ...recalled].filter(Boolean);
+    const context = [personalRecall ? undefined : memoryContext(database), ...recalled].filter(Boolean);
     if (context.length) sections.push(`Memory source: ${source}\n${context.join("\n")}`);
   }
   return {
     memory: sections.length
       ? [
-          "These are memories from your connected apps. Use them to answer explicit memory questions, including questions about the other app. State where each recalled detail came from. IDs are local to each source. Attribute memories to their original speakers; a fact about a web user does not describe the current Discord speaker.",
+          "These are memories from your connected apps. State where each recalled detail came from. Attribute memories to their original speakers. A Discord participant marked currentSpeaker is the same account even if its username changed. A reply target was referenced, and may not have spoken to Nova. A fact about a web user does not describe the current Discord speaker.",
           ...sections
         ].join("\n\n")
       : "",

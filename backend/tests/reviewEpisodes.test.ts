@@ -94,6 +94,52 @@ test("a no-save decision is checkpointed", async () => {
   assert.deepEqual(listEpisodes(), []);
 });
 
+test("Discord episodes retain source accounts and identify the same speaker after a rename", async () => {
+  const { episodeContext } = await import("../src/novaCore/memory/episodeStore");
+  const author = { id: "123456789012345678", username: "alex", kind: "person" } as const;
+  const bot = { id: "223456789012345678", username: "orbit", kind: "bot" } as const;
+  addMessage(1, { role: "user", content: "alex: I finished my first painting." }, false, {
+    author,
+    replyTo: bot
+  });
+  const sourceId = (db.prepare("SELECT id FROM messages").get() as { id: number }).id;
+  const candidate = {
+    sourceMessageIds: [sourceId],
+    happened: "Alex finished a painting and replied to Orbit.",
+    participants: ["user"],
+    observedReactions: [],
+    novaReportedReaction: null,
+    outcome: null,
+    significance: "medium",
+    firstPersonAccount: "Alex told me about completing a painting."
+  };
+  await reviewConversationSegment(
+    { conversationId: 1, firstMessageId: sourceId, lastMessageId: sourceId },
+    {
+      reviewer: async ([source]) => {
+        assert.deepEqual(source.discord, { author, replyTo: bot });
+        return { episodes: [candidate] };
+      }
+    }
+  );
+  assert.deepEqual(listEpisodes()[0].discordParticipants, [
+    { ...bot, connection: "reply target" },
+    { ...author, connection: "speaker" }
+  ]);
+  assert.match(episodeContext("What do you remember about Orbit?") ?? "", /"kind":"bot"/);
+  const renamed = { ...author, username: "alex_new" };
+  const recalled = episodeContext("What do you remember about me?", db, false, renamed);
+  assert.match(recalled ?? "", /"currentSpeaker":true,"currentUsername":"alex_new"/);
+  assert.ok(!recalled?.includes(author.id));
+  assert.equal(
+    episodeContext("What do you remember about me?", db, false, {
+      ...author,
+      id: "323456789012345678"
+    }),
+    undefined
+  );
+});
+
 test("a Discord chat-only turn can recall a reviewed episode without tools", async (t) => {
   const { handleMessage } = await import("../src/novaCore/agent");
   const { segment, candidate } = fixture();

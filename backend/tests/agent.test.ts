@@ -16,6 +16,51 @@ const call = (name: string): ModelResponse => ({
   tool_calls: [{ id: "test-call", function: { index: 0, name, arguments: {} } }]
 });
 
+test("a skipped weather lookup gets one completion check and keeps unverified text out of the response", async () => {
+  const streamed: string[] = [];
+  let modelCalls = 0;
+  let lookups = 0;
+  tools.getWeather = { execute: async () => toolSuccess({ temperature: ++lookups }) };
+  const result = await runAgent(
+    [{ role: "user", content: "Nova, what's the weather in Chicago?" }],
+    undefined,
+    async (messages, options) => {
+      modelCalls++;
+      if (modelCalls === 1) {
+        options?.onContent?.("I checked.");
+        return { content: "I checked." };
+      }
+      if (modelCalls === 2) {
+        assert.match(messages.at(-1)!.content, /lacks a successful result/);
+        assert.ok(options?.completionTools?.includes("getWeather"));
+        return call("getWeather");
+      }
+      assert.deepEqual(options?.completionTools, []);
+      return { content: "The lookup succeeded." };
+    },
+    { onContent: (content) => streamed.push(content) }
+  );
+  assert.equal(result.response, "The lookup succeeded.");
+  assert.equal(lookups, 1);
+  assert.equal(modelCalls, 3);
+  assert.ok(!streamed.includes("I checked."));
+});
+
+test("a skipped reminder is reported incomplete if the model still never calls its tool", async () => {
+  let calls = 0;
+  const result = await runAgent(
+    [{ role: "user", content: "Remind me in 10 minutes to check dinner." }],
+    undefined,
+    async () => {
+      calls++;
+      return { content: "Reminder set!" };
+    }
+  );
+  assert.equal(calls, 2);
+  assert.match(result.response, /didn't set a reminder/);
+  assert.ok(!result.messages.some(({ content }) => content === "Reminder set!"));
+});
+
 test("every request gets a fresh clock result even when the model requests no tool", async () => {
   let reads = 0;
   tools.getDateAndTime = {

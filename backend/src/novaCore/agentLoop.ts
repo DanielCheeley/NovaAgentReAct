@@ -9,6 +9,7 @@ import { executeTool } from "./tools/executeTool";
 import { ActionCoordinator } from "./actions/coordinator";
 import { reminderAdapter } from "./actions/reminders";
 import { toolFailure } from "../types/toolTypes";
+import { requestedToolCompletion } from "./toolCompletion";
 import type { GenerationOptions, ToolTiming } from "../types/generationType";
 import type { ToolDefinition } from "../types/toolTypes";
 
@@ -34,11 +35,15 @@ export async function runAgent(
   const generatedMessages: Message[] = [];
   const executedTools = new Set<string>();
   const authorizedMemoryTool = requestedTurnMemoryWrite(messages);
+  const completion = requestedToolCompletion(
+    messages.at(-1),
+    authorizedMemoryTool,
+    Boolean(options.chatOnly)
+  );
+  let checkedCompletion = false;
   const modelOptions = { ...options, authorizedMemoryWrite: authorizedMemoryTool ?? null };
-  const availableTool = (name: string) =>
-    Object.hasOwn(tools, name) && (!options.chatOnly || discordToolNames.has(name))
-      ? tools[name]
-      : undefined;
+  const enabledTool = (name: string) =>
+    Object.hasOwn(tools, name) && (!options.chatOnly || discordToolNames.has(name));
 
   function finish(content: string) {
     options.signal?.throwIfAborted();
@@ -116,17 +121,54 @@ export async function runAgent(
     for (let i = 0; i < MAX_LOOPS; i++) {
       options.signal?.throwIfAborted();
       options.onContent?.("");
-      const response = await respond(messages, modelOptions);
+      const incomplete = completion && !completion.tools.some((name) => executedTools.has(name));
+      const completionTools = checkedCompletion && completion
+        ? incomplete
+          ? [...completion.tools, ...completion.tools.flatMap((name) => tools[name].requires ?? [])]
+          : []
+        : undefined;
+      const availableTool = (name: string) =>
+        enabledTool(name) && (!completionTools || completionTools.includes(name))
+          ? tools[name]
+          : undefined;
+      const response = await respond(
+        messages,
+        {
+          ...modelOptions,
+          completionTools,
+          onContent: incomplete ? undefined : modelOptions.onContent
+        }
+      );
       options.signal?.throwIfAborted();
 
       if (!response.tool_calls || response.tool_calls.length === 0) {
+        if (incomplete) {
+          if (checkedCompletion || i === MAX_LOOPS - 1) return finish(completion.incomplete);
+          checkedCompletion = true;
+          messages.push({
+            role: "system",
+            content: `This request still lacks a successful result from ${completion.tools.join(" or ")}. If the user provided the necessary details, call the appropriate tool. Otherwise ask for the missing details. Do not repeat successful actions or claim an unverified result.`
+          });
+          continue;
+        }
         const content = response.content ?? "";
+        if (checkedCompletion && !content.trim()) {
+          return finish("The requested tool completed successfully.");
+        }
         return finish(options.chatOnly ? content.trim() || "I couldn't generate a reply." : content);
+      }
+
+      if (checkedCompletion && completion) {
+        if (!incomplete) return finish("The requested tool completed successfully.");
+        const completionCalls = response.tool_calls.filter(({ function: { name } }) =>
+          completion.tools.includes(name)
+        );
+        if (completionCalls.length > 1) return finish(completion.incomplete);
       }
 
       // Keep visible narration independently of the tool protocol, including
       // loops that need prerequisites before their requested calls can run.
-      if (response.content?.trim()) {
+      if (!incomplete && response.content?.trim()) {
         record({ role: "assistant", content: response.content });
         options.onLoopComplete?.(response.content);
       }
@@ -136,6 +178,7 @@ export async function runAgent(
         const toolName = toolCall.function.name;
 
         if (!availableTool(toolName)) {
+          if (checkedCompletion && incomplete) return finish(completion.incomplete);
           return finish(
             `I couldn't complete that request because the tool "${toolName}" isn't available. Please rephrase the request.`
           );
